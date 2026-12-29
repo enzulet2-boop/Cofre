@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Cofre</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Cofre">
+<meta name="claude:search" content="Controle pessoal de dinheiro em português. A pessoa anota o que entrou e saiu, define uma meta e vê em quanto tempo chega lá. Visual simples de caderneta bancária. Também serve como simulador de juros compostos.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#f4f5f4;--card:#fff;--ink:#141a17;--mut:#5d6963;--line:#dde2df;--top:#0f3d2e;--topink:#fff;--mark:#f2c230;--neg:#a8321f;--pos:#146c43;color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#101412;--card:#191f1c;--ink:#e9eeeb;--mut:#98a59e;--line:#2c3531;--top:#0c2e22;--neg:#f08a75;--pos:#6fd3a0;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#101412;--card:#191f1c;--ink:#e9eeeb;--mut:#98a59e;--line:#2c3531;--top:#0c2e22;--neg:#f08a75;--pos:#6fd3a0;color-scheme:dark}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+button{touch-action:manipulation}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header{background:var(--top);color:var(--topink);padding:24px 20px}
+main,header>div{max-width:520px;margin:0 auto}
+main{padding:0 16px 48px}
+h2{font-size:15px;margin:28px 0 10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px}
+label{display:block;font-size:13px;color:var(--mut);margin-bottom:10px}
+input{display:block;width:100%;margin-top:4px;padding:11px;font:inherit;font-size:16px;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px}
+button{font:inherit;font-weight:600;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:6px;padding:12px;cursor:pointer}
+button:disabled,input:disabled{opacity:.5}
+:focus-visible{outline:3px solid var(--mark);outline-offset:1px}
+.duo{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.msg{min-height:1.4em;margin:8px 0 0;font-size:14px;color:var(--neg)}
+</style>
+</head>
+<body>
+<header><div>
+<style>#saldo{font-size:40px;font-weight:700;margin:2px 0 14px;overflow-wrap:anywhere}.bar{height:8px;background:#ffffff30;border-radius:4px;overflow:hidden}#fill{height:100%;width:0;background:var(--mark)}header p{margin:8px 0 0;font-size:14px}</style>
+<p style="margin:0">No cofre</p>
+<div id="saldo">…</div>
+<div class="bar"><div id="fill"></div></div>
+<p id="falta">Carregando seus dados</p>
+</div></header>
+<main>
+<p class="msg" id="status" role="status"></p>
+
+<h2>Anotar</h2>
+<form class="card" id="form" autocomplete="off">
+<label>Valor (R$)<input id="valor" inputmode="decimal" placeholder="0,00"></label>
+<label>O que foi (opcional)<input id="desc" maxlength="60" placeholder="freela, mercado, salário"></label>
+<div class="duo"><button id="entrou" type="submit" value="1">Entrou</button><button id="saiu" type="submit" value="-1">Saiu</button></div>
+<p class="msg" id="erro" role="alert"></p>
+</form>
+
+<h2>Quando chego lá</h2>
+<div class="card">
+<style>#prazo{font-size:22px;font-weight:700;margin:6px 0 4px}#detalhe{margin:0;font-size:14px;color:var(--mut)}</style>
+<label>Meta (R$)<input id="meta" inputmode="decimal"></label>
+<label>Guardo por mês (R$)<input id="mensal" inputmode="decimal"></label>
+<label>Rendimento por mês (%) <input id="taxa" inputmode="decimal"></label>
+<p class="msg" id="errocfg" role="alert"></p>
+<p id="prazo"></p>
+<p id="detalhe"></p>
+</div>
+
+<h2>Anotações</h2>
+<div class="card">
+<style>#lista{list-style:none;margin:0;padding:0}#lista li{display:flex;gap:10px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}#lista li:first-child{border-top:0}#lista .t{flex:1;min-width:0;overflow-wrap:anywhere}#lista small{display:block;color:var(--mut)}#lista button{padding:6px 10px;font-size:13px;font-weight:400}.pos{color:var(--pos)}.neg{color:var(--neg)}</style>
+<ul id="lista"></ul>
+<p id="vazio" style="margin:0;color:var(--mut)">Nada anotado ainda. Comece pelo que você já tem guardado: digite o valor e toque em Entrou.</p>
+</div>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const brl = c => (c / 100).toLocaleString("pt-BR", {style: "currency", currency: "BRL"});
+const PADRAO = {meta: "1.000.000", mensal: "500", taxa: "0,5"};
+let itens = [], cfg = {...PADRAO}, store = null, pronto = false;
+
+// "1.234,56", "1234.56", "R$ 50" -> número; inválido -> NaN
+function numero(texto) {
+  let s = String(texto).replace(/R\$|\s/g, "");
+  if (s.includes(",")) {
+    if (!/^(\d+|\d{1,3}(\.\d{3})+),\d*$/.test(s)) return NaN;
+    s = s.replace(/\./g, "").replace(",", ".");
+  } else if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, "");
+  return /^(\d+(\.\d*)?|\.\d+)$/.test(s) ? Number(s) : NaN;
+}
+// meses até a meta; null se passar de 100 anos
+function meses(tem, mensal, i, meta) {
+  let v = tem, n = 0;
+  while (v < meta) {
+    if (++n > 1200) return null;
+    v = v * (1 + i) + mensal;
+  }
+  return n;
+}
+function duracao(n) {
+  const a = Math.floor(n / 12), m = n % 12, p = [];
+  if (a) p.push(a + (a > 1 ? " anos" : " ano"));
+  if (m) p.push(m + (m > 1 ? " meses" : " mês"));
+  return p.join(" e ");
+}
+const saldo = () => itens.reduce((s, x) => s + x.c, 0);
+
+function contas() {
+  if (!pronto) return;
+  const tem = saldo(), meta = numero(cfg.meta), mensal = numero(cfg.mensal), taxa = numero(cfg.taxa);
+  $("saldo").textContent = brl(tem);
+  const ok = meta > 0 && mensal >= 0 && taxa >= 0 && taxa <= 20;
+  $("errocfg").textContent = ok ? "" : "Confira os campos: só números, meta maior que zero e rendimento até 20%.";
+  if (!ok) { $("prazo").textContent = $("detalhe").textContent = $("falta").textContent = ""; $("fill").style.width = "0"; return; }
+  const alvo = Math.round(meta * 100);
+  $("fill").style.width = Math.max(0, Math.min(100, tem / alvo * 100)) + "%";
+  $("falta").textContent = tem >= alvo ? "Meta de " + brl(alvo) + " alcançada" : "Faltam " + brl(alvo - tem) + " para " + brl(alvo);
+  const n = meses(tem, Math.round(mensal * 100), taxa / 100, alvo);
+  $("prazo").textContent = n === 0 ? "Você já chegou." : n === null ? "Mais de 100 anos nesse ritmo." : "Em " + duracao(n) + ".";
+  let d = "";
+  if (n !== 0) {
+    const dobro = meses(tem, Math.round(mensal * 200), taxa / 100, alvo);
+    if (mensal > 0 && dobro !== null) d = "Guardando o dobro por mês: " + duracao(dobro) + ". ";
+    d += "É uma estimativa: rendimento varia, e inflação e impostos não entram na conta.";
+  }
+  $("detalhe").textContent = d;
+}
+
+function lista() {
+  const ul = $("lista");
+  ul.textContent = "";
+  for (const x of [...itens].sort((a, b) => b.q - a.q)) {
+    const li = document.createElement("li"), t = document.createElement("div"),
+      s = document.createElement("small"), v = document.createElement("b"), b = document.createElement("button");
+    t.className = "t";
+    t.textContent = x.d || (x.c > 0 ? "Entrada" : "Saída");
+    s.textContent = new Date(x.q).toLocaleDateString("pt-BR");
+    t.append(s);
+    v.textContent = (x.c > 0 ? "+" : "−") + brl(Math.abs(x.c));
+    v.className = x.c > 0 ? "pos" : "neg";
+    b.type = "button";
+    b.textContent = "Apagar";
+    b.onclick = () => {
+      if (b.dataset.certeza) return apagar(x.id);
+      b.dataset.certeza = "1"; b.textContent = "Confirmar";
+      setTimeout(() => { delete b.dataset.certeza; b.textContent = "Apagar"; }, 4000);
+    };
+    li.append(t, v, b);
+    ul.append(li);
+  }
+  $("vazio").hidden = itens.length > 0;
+  contas();
+}
+
+const campos = ["meta", "mensal", "taxa"];
+function preencher() {
+  for (const k of campos) if (document.activeElement !== $(k)) $(k).value = cfg[k];
+}
+function travar(sim) {
+  for (const e of document.querySelectorAll("#form input,#form button,#meta,#mensal,#taxa")) e.disabled = sim;
+}
+const falhou = () => { $("status").textContent = "Não consegui salvar. Confira a conexão e tente de novo."; };
+
+// armazenamento: banco privado do artifact; sem ele, só este navegador
+function local() {
+  const K = "cofre-v1";
+  let ok = true;
+  try {
+    const g = JSON.parse(localStorage.getItem(K) || "null");
+    if (g) { itens = g.itens || []; cfg = {...PADRAO, ...g.cfg}; }
+  } catch (e) { ok = false; }
+  const gravar = () => { try { localStorage.setItem(K, JSON.stringify({itens, cfg})); } catch (e) { ok = false; } aviso(); };
+  const aviso = () => { $("status").textContent = ok ? "Salvando só neste navegador." : "Este navegador não está salvando. O que você anotar some ao fechar."; };
+  store = {
+    add: async x => { itens.push(x); gravar(); lista(); },
+    del: async id => { itens = itens.filter(x => x.id !== id); gravar(); lista(); },
+    cfg: async () => gravar()
+  };
+  aviso(); liberar();
+}
+function liberar() { pronto = true; travar(false); preencher(); lista(); }
+
+async function iniciar() {
+  travar(true);
+  let db = null, uid = null;
+  try {
+    if (window.claude?.use) {
+      db = await window.claude.use("db");
+      const user = await window.claude.use("user");
+      uid = await user?.id();
+    }
+  } catch (e) { db = null; }
+  if (!db || !uid) return local();
+  const base = "data/users/" + uid;
+  store = {
+    add: x => db.doc(base + "/" + x.id).set({c: x.c, d: x.d, q: x.q}),
+    del: id => db.doc(base + "/" + id).delete(),
+    cfg: () => db.doc(base + "/config").set({...cfg})
+  };
+  const espera = setTimeout(() => { $("status").textContent = "Ainda não consegui ler seus dados. Continuo tentando."; }, 10000);
+  db.collection(base).onSnapshot(snap => {
+    // só libera depois de uma leitura confirmada, para não sobrescrever nada
+    if (!pronto && snap.metadata.fromCache) return;
+    if (!snap.metadata.fromCache) { clearTimeout(espera); $("status").textContent = ""; }
+    itens = [];
+    for (const doc of snap.docs) {
+      const v = doc.data();
+      if (doc.id === "config") cfg = {...PADRAO, ...v};
+      else if (Number.isFinite(v.c) && Number.isFinite(v.q)) itens.push({id: doc.id, c: v.c, d: String(v.d || ""), q: v.q});
+    }
+    if (pronto) { preencher(); lista(); } else liberar();
+  }, () => {
+    clearTimeout(espera);
+    pronto = false; travar(true);
+    $("status").textContent = "Perdi o acesso aos seus dados. Feche e abra de novo.";
+  });
+}
+
+function apagar(id) { store.del(id).catch(falhou); }
+
+$("form").addEventListener("submit", ev => {
+  ev.preventDefault();
+  if (!pronto) return;
+  const sinal = ev.submitter?.value;
+  if (!sinal) { $("erro").textContent = "Toque em Entrou ou Saiu."; return; }
+  const c = Math.round(numero($("valor").value) * 100);
+  if (!(c > 0 && c <= 1e13)) { $("erro").textContent = "Digite um valor maior que zero, como 150 ou 1.250,90."; $("valor").focus(); return; }
+  $("erro").textContent = "";
+  const agora = Date.now();
+  const x = {id: "m" + agora.toString(36) + Math.random().toString(36).slice(2, 7), c: c * Number(sinal), d: $("desc").value.trim(), q: agora};
+  $("valor").value = $("desc").value = "";
+  store.add(x).catch(() => { falhou(); $("valor").value = (c / 100).toFixed(2).replace(".", ","); $("desc").value = x.d; });
+});
+// Enter não escolhe sozinho entre Entrou e Saiu
+for (const k of ["valor", "desc"]) $(k).addEventListener("keydown", ev => {
+  if (ev.key === "Enter") { ev.preventDefault(); $("erro").textContent = "Toque em Entrou ou Saiu."; }
+});
+for (const k of campos) {
+  $(k).addEventListener("input", () => { cfg[k] = $(k).value; contas(); });
+  $(k).addEventListener("change", () => { if (pronto) store.cfg().catch(falhou); });
+}
+
+// mantém o que estava digitado se a página for atualizada
+const hot = window.claude?.hot;
+hot?.snapshot?.(() => ({valor: $("valor").value, desc: $("desc").value}));
+const voltar = d => { $("valor").value = d?.valor || ""; $("desc").value = d?.desc || ""; };
+if (hot?.ready) hot.ready(voltar); else voltar(hot?.data);
+iniciar();
+</script>
+</body>
+</html>
